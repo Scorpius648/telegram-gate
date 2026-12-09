@@ -1,0 +1,27 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+coverage/
+test-results/
+.DS_Store
+.local/
+
+# Publish hygiene (added for GitHub release): never commit live pool data,
+# user backups, or scratch preview/test material.
+pool-backup-*.txt
+reset-backup-*.json
+previews/
+sample-captcha-*
+test-*.py
+ai-*.txt
+tools/mp4-pool*
+tools/existing-codes*.json
+
+# Regenerable seed SQL (node tools/build-mp4-seed-sql.mjs public/captcha-pool)
+public/captcha-pool/seed-sql/
