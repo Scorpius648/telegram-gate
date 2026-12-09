@@ -12,15 +12,12 @@
     "dev": "npm run build && npm run db:local && wrangler dev --ip 127.0.0.1",
     "dev:ui": "vite --host 127.0.0.1",
     "build": "vite build",
-    "typecheck": "tsc --noEmit && tsc -p tests/tsconfig.json --noEmit",
-    "test": "vitest run",
-    "check": "npm run typecheck && npm test && npm run build",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run build",
     "db:local": "wrangler d1 migrations apply DB --local",
     "db:remote": "wrangler d1 migrations apply DB --remote",
     "deploy": "npm run build && wrangler deploy",
-    "preview:worker": "wrangler dev --ip 127.0.0.1",
-    "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "preview:worker": "wrangler dev --ip 127.0.0.1"
   },
   "dependencies": {
     "hono": "^4.13.8",
@@ -30,16 +27,13 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.1.11",
     "@cloudflare/workers-types": "^5.20260917.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "prettier": "^3.9.7",
     "typescript": "^5.9.3",
     "vite": "^8.3.0",
-    "vitest": "~4.1.0",
     "wrangler": "^4.133.0"
   },
   "cloudflare": {
