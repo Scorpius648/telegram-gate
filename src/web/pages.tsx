@@ -574,7 +574,7 @@ export function EventDetail({
           <div>
             <h3>{event.name || '系统操作'}</h3>
             <p>
-              {event.user_id || 'TelegramDoor'} {event.username && `· @${event.username}`}
+              {event.user_id || 'telegram-gate'} {event.username && `· @${event.username}`}
             </p>
           </div>
           <Badge status={event.status} />

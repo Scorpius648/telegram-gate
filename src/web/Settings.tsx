@@ -396,12 +396,12 @@ export default function SettingsPage({
               <div className="inline-note">
                 <CircleAlert size={16} />
                 <span>
-                  验证码图由机器人本地生成，无需额外密钥。图中是 6 个字母和数字，其中 4
-                  个是指定两种颜色的答案，带浮动、线条和噪点干扰；预生成 MP4
-                  池时为动态图，池空时自动用静态图。 每张图 60
-                  秒内有效，选错一次立即重新生成，连续选错 3 次冷却 15 分钟。
+                  图中是 6 个字母和数字，其中 4
+                  个是指定两种颜色的答案，带浮动、线条和噪点干扰；全部为预生成动态图，不用静态图。每张图 60
+                  秒内有效，选错一次立即换新图，连续选错 3 次冷却 15 分钟。同一用户 3
+                  小时内不会抽到同一张；答对的图作废不再使用。
                   {config.pool
-                    ? `验证码池：可用 ${config.pool.ready} / 目标 ${config.pool.target} 张（动态图 ${config.pool.mp4Ready ?? 0} 张、静态图 ${config.pool.pngReady ?? config.pool.ready} 张，已用 ${config.pool.used ?? 0} 张）。用掉一张后台自动补一张；动态图用完会临时用静态图顶上。`
+                    ? `动态图池：可用 ${config.pool.mp4Ready ?? config.pool.ready} 张，已用 ${config.pool.used ?? 0} 张。图池用完后访客需稍后重试，不会用静态图顶替。`
                     : '验证码池状态读取失败，请刷新页面。'}
                 </span>
               </div>

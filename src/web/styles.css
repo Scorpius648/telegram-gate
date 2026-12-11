@@ -2552,3 +2552,88 @@ th,
     scroll-behavior: auto !important;
   }
 }
+
+/* telegram-gate theme: deep-sea navy sidebar, cyan accent, red-blue brand.
+   Contrast rule: every hover/selected state pairs dark text with a light
+   background or white text with a dark background (never white on light). */
+:root {
+  color: #16283a;
+  background: #eef3f6;
+  --accent: #0e7490;
+  --muted: #52637a;
+  --border: #d7e1e8;
+  --green: #17705a;
+  --orange: #b45309;
+}
+a { color: #0e7490; }
+a:hover { color: #155e75; }
+.muted, .field-hint, .field small, .section-title p, .breadcrumb,
+.connection, .connection-details span, .connection-details code,
+.choice-card p, .inline-note, .field-static, .field-static p,
+.toggle-row p, .save-bar > span, .tip-card p, .tip-card ol,
+.command-card dl > div, .eyebrow, .login-hint, .login-form > p {
+  color: #52637a;
+}
+.choice-card strong, .toggle-row strong, .tip-card h3,
+.connection-details strong, .breadcrumb strong { color: #24384d; }
+.choice-card strong span { color: #52637a; }
+.brand-icon {
+  background: linear-gradient(135deg, #c62f3b 0%, #7c3aed 55%, #0e7490 100%);
+  box-shadow: 0 6px 14px #0e749033;
+}
+.button.primary { background: #0e7490; border-color: #0e7490; color: #fff; }
+.button.primary:hover:not(:disabled) { background: #155e75; color: #fff; }
+.button.secondary { color: #24384d; border-color: #c3d2dd; }
+.button.secondary:hover:not(:disabled) { background: #e2eef4; color: #10222f; }
+.button.danger { background: #fdf0f0; color: #9f2430; border-color: #efc3c8; }
+.button.danger:hover:not(:disabled) { background: #fbe3e5; color: #7f1d27; }
+.text-button { color: #0e7490; }
+.text-button:hover { color: #155e75; text-decoration: underline; }
+.icon-button { color: #52637a; }
+.icon-button:hover { background: #e2eef4; color: #0b4f63; }
+input, select, textarea { border-color: #c3d2dd; color: #16283a; background: #fff; }
+input:focus, select:focus, textarea:focus {
+  border-color: #0e7490;
+  box-shadow: 0 0 0 3px #0e749026;
+  color: #10222f;
+  background: #fff;
+}
+select option { color: #16283a; background: #ffffff; }
+select option:checked { color: #ffffff; background: #0e7490; }
+:focus-visible { outline-color: #0e7490; }
+.sidebar { background: #0f2233; border-right: 1px solid #0f2233; }
+.sidebar .brand { color: #ffffff; }
+.sidebar .brand small { color: #a9c2d4; }
+.workspace { background: #17334a; border-color: #24465f; color: #eaf3f8; }
+.workspace small { color: #a9c2d4; }
+.workspace-dot { background: #e2eef4; border-color: #e2eef4; color: #0b4f63; }
+.nav-label { color: #8fb0c4; }
+.nav-item { color: #c7d6e2; }
+.nav-item:hover { background: #1b3a52; color: #ffffff; }
+.nav-item.active { background: #0e7490; color: #ffffff; font-weight: 650; }
+.nav-dot { background: #fbbf24; }
+.privacy-note { background: #17334a; border-color: #24465f; color: #c7d6e2; }
+.privacy-note strong { color: #ffffff; }
+.privacy-note p { color: #a9c2d4; }
+.external-link { color: #c7d6e2; }
+.external-link:hover { color: #ffffff; background: #1b3a52; border-radius: 8px; }
+.version { color: #8fb0c4; }
+.topbar { background: #fffffff2; }
+.panel, .tip-card, .save-bar { border-color: #d7e1e8; }
+.choice-card { border-color: #c3d2dd; color: #24384d; }
+.choice-card:hover { background: #eef6fa; border-color: #0e7490; color: #10222f; }
+.choice-card.selected {
+  background: #e0f2f7;
+  border-color: #0e7490;
+  box-shadow: 0 0 0 1px #0e7490;
+  color: #10222f;
+}
+.choice-card.selected strong { color: #0b3b4a; }
+.inline-note { background: #eef6fa; }
+.inline-note svg { color: #0e7490; }
+.toggle { background: #b9c9d6; }
+.toggle:hover { background: #9db4c6; }
+.toggle.on { background: #0e7490; }
+.toggle.on:hover { background: #155e75; }
+tbody tr:hover { background: #eef6fa; color: #10222f; }
+.login-story { background: linear-gradient(150deg, #0f2233 0%, #155e75 70%, #0e7490 100%); }

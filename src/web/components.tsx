@@ -144,7 +144,7 @@ export function EventTable({
                   <div>
                     <strong>{event.name || '系统操作'}</strong>
                     <small>
-                      {event.username ? `@${event.username}` : event.user_id || 'TelegramDoor'}
+                      {event.username ? `@${event.username}` : event.user_id || 'telegram-gate'}
                     </small>
                   </div>
                 </div>
