@@ -59,6 +59,12 @@ export const defaultSettings: Settings = {
   textReviewModel: '@cf/meta/llama-3.1-8b-instruct-fp8-fast',
   textReviewBackupModel: '@cf/qwen/qwen3.8-27b',
   imageReviewModel: '@cf/meta/llama-4-scout-17b-16e-instruct',
+  // No default image backup: the only other verified vision model
+  // (@cf/meta/llama-3.2-11b-vision-instruct) is license-gated per account
+  // (must submit prompt 'agree' first), so a fresh deploy that has not
+  // accepted that license would silently get a dead backup. It stays in
+  // IMAGE_REVIEW_MODELS for admins who have accepted the license and pick
+  // it explicitly in settings.
   imageReviewBackupModel: '',
   keywords: [],
   paused: false,
@@ -83,18 +89,38 @@ export async function setValue(env: Env, key: string, value: string): Promise<vo
     .bind(key, value)
     .run();
 }
+export interface SettingsHealth {
+  settings: Settings;
+  /**
+   * Stored-config problems that forced a fallback to defaults: 'config'
+   * for unparseable / non-object JSON, otherwise the field names whose
+   * stored values were invalid. Field names only, never values, so this
+   * is safe to log and to return to the admin panel. Empty when healthy
+   * (including no config stored yet and legacy configs missing new keys).
+   */
+  issues: string[];
+}
 export async function getSettings(env: Env): Promise<Settings> {
+  const { settings, issues } = await getSettingsWithHealth(env);
+  // Corrupt config must not fall back silently: the effective settings may
+  // differ from what the admin saved (e.g. paused/aiReview back to
+  // defaults). The admin API also surfaces `issues` (index.ts) and logs a
+  // deduplicated event; this line covers webhook-only paths.
+  if (issues.length)
+    console.error(`stored config invalid, fell back to defaults for: ${issues.join(', ')}`);
+  return settings;
+}
+export async function getSettingsWithHealth(env: Env): Promise<SettingsHealth> {
   const value = await getValue(env, 'config');
-  if (!value) return { ...defaultSettings };
+  if (!value) return { settings: { ...defaultSettings }, issues: [] };
   let stored: Record<string, unknown>;
   try {
     const parsed = JSON.parse(value) as unknown;
-    stored =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      return { settings: { ...defaultSettings }, issues: ['config'] };
+    stored = parsed as Record<string, unknown>;
   } catch {
-    return { ...defaultSettings };
+    return { settings: { ...defaultSettings }, issues: ['config'] };
   }
   // Legacy configs only carry verifiedDays (whole days); convert to hours so
   // the effective validity survives the switch to verifiedHours.
@@ -104,17 +130,23 @@ export async function getSettings(env: Env): Promise<Settings> {
   // was later removed from the allowlist) must not brick the bot or the
   // settings page. Valid fields keep their stored values.
   const result = { ...defaultSettings } as Record<string, unknown>;
+  const issues: string[] = [];
   for (const key of Object.keys(defaultSettings) as (keyof Settings)[]) {
     if (!(key in stored)) continue;
     const field = settingsSchema.shape[key].safeParse(stored[key]);
     if (field.success) result[key] = field.data;
+    else issues.push(key);
   }
   const settings = result as unknown as Settings;
-  if (settings.textReviewBackupModel === settings.textReviewModel)
+  if (settings.textReviewBackupModel === settings.textReviewModel) {
     settings.textReviewBackupModel = '';
-  if (settings.imageReviewBackupModel === settings.imageReviewModel)
+    issues.push('textReviewBackupModel');
+  }
+  if (settings.imageReviewBackupModel === settings.imageReviewModel) {
     settings.imageReviewBackupModel = '';
-  return settings;
+    issues.push('imageReviewBackupModel');
+  }
+  return { settings, issues };
 }
 export async function getConfigRevision(env: Env): Promise<number> {
   const value = await getValue(env, 'config');
@@ -126,10 +158,49 @@ export async function getConfigRevision(env: Env): Promise<number> {
     return 0;
   }
 }
-export async function saveSettings(env: Env, settings: Settings): Promise<number> {
-  const revision = (await getConfigRevision(env)) + 1;
-  await setValue(env, 'config', JSON.stringify({ ...settings, _rev: revision }));
-  return revision;
+/**
+ * Flip only `paused` in the stored config, atomically. The owner's
+ * /pause /resume must not write back a whole settings snapshot taken at
+ * update start: a concurrent admin-panel save (keywords, models, ...)
+ * would be silently overwritten by the stale copy. json_set updates the
+ * one field and bumps _rev in a single statement, so a panel save based
+ * on the pre-pause revision then correctly gets a 409 instead of
+ * clobbering the pause. Returns the new revision.
+ */
+export async function setPaused(env: Env, paused: boolean): Promise<number> {
+  let corrupt = false;
+  try {
+    const row = await env.DB.prepare(
+      `UPDATE settings
+       SET value = json_set(value, '$.paused', json(?),
+                            '$._rev', COALESCE(json_extract(value, '$._rev'), 0) + 1)
+       WHERE key = 'config'
+       RETURNING json_extract(value, '$._rev') AS rev`,
+    )
+      .bind(paused ? 'true' : 'false')
+      .first<{ rev: number }>();
+    if (row) return row.rev;
+  } catch {
+    // Stored config is not valid JSON: json_set cannot patch it. Fall
+    // through and rewrite a clean config below (the corruption is also
+    // reported by getSettings / the admin API).
+    corrupt = true;
+    console.error('stored config invalid, rewriting defaults to apply paused change');
+  }
+  if (!corrupt) {
+    // No config row yet: materialize defaults with the flag. INSERT OR
+    // IGNORE so a row created concurrently is patched, not overwritten.
+    const inserted = await env.DB.prepare(
+      `INSERT OR IGNORE INTO settings(key,value) VALUES('config',?)
+       RETURNING json_extract(value, '$._rev') AS rev`,
+    )
+      .bind(JSON.stringify({ ...defaultSettings, paused, _rev: 1 }))
+      .first<{ rev: number }>();
+    if (inserted) return inserted.rev;
+    return setPaused(env, paused);
+  }
+  await setValue(env, 'config', JSON.stringify({ ...defaultSettings, paused, _rev: 1 }));
+  return 1;
 }
 export async function touchUser(env: Env, user: TgUser): Promise<Person> {
   const id = String(user.id),

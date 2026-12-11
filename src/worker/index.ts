@@ -23,6 +23,7 @@ import {
   cleanup,
   getConfigRevision,
   getSettings,
+  getSettingsWithHealth,
   getUser,
   getValue,
   logEvent,
@@ -343,8 +344,24 @@ app.get('/api/admin/settings', async (c) => {
   } catch {
     pool = null;
   }
+  const { settings, issues } = await getSettingsWithHealth(c.env);
+  if (issues.length) {
+    // Corrupt stored config fell back to defaults: surface it instead of
+    // silently running on different settings than the admin saved. The
+    // event id dedupes to one alert per day (INSERT OR IGNORE in logEvent).
+    console.error(`stored config invalid, fell back to defaults for: ${issues.join(', ')}`);
+    await logEvent(c.env, {
+      id: `config-corrupt:${new Date(now() * 1000).toISOString().slice(0, 10)}`,
+      status: 'error',
+      reason: 'config_corrupt',
+      detail: `存储的配置损坏，已回退默认值：${issues.join(', ')}`,
+    }).catch(() => undefined);
+  }
   return c.json({
-    ...(await getSettings(c.env)),
+    ...settings,
+    // Field names whose stored values were invalid and fell back to
+    // defaults ([] when healthy). The panel should warn when non-empty.
+    configIssues: issues,
     revision: await getConfigRevision(c.env),
     turnstileConfigured: !!(await getValue(c.env, 'turnstileSecret')),
     aiConfigured: !!c.env.AI,
@@ -391,10 +408,52 @@ app.put('/api/admin/settings', async (c) => {
 app.get('/api/admin/status', async (c) => {
   const origin = await getValue(c.env, 'publicOrigin'),
     bot = await getValue(c.env, 'botProfile');
+  let botProfile: unknown = null;
+  try {
+    botProfile = bot ? JSON.parse(bot) : null;
+  } catch {
+    botProfile = null;
+  }
+  // `connected` used to mean only "an origin row exists in the DB", which
+  // stays true after the webhook is deleted/repointed elsewhere or the bot
+  // token is revoked. Verify live against Telegram when configured:
+  // connected = configured AND getWebhookInfo reports our webhook URL.
+  // `configured` keeps the old DB-record meaning for the panel; `live`
+  // carries the measured detail, `liveError` why the check failed.
+  let live: {
+    checkedAt: number;
+    webhookUrl: string;
+    webhookMatches: boolean;
+    pending: number;
+    lastError: string | null;
+    lastErrorAt: number | null;
+  } | null = null;
+  let liveError: string | null = null;
+  if (origin) {
+    try {
+      const info = await telegram<Record<string, unknown>>(c.env, 'getWebhookInfo');
+      const url = typeof info.url === 'string' ? info.url : '';
+      live = {
+        checkedAt: now(),
+        webhookUrl: url,
+        webhookMatches: url === `${origin}/webhook`,
+        pending: typeof info.pending_update_count === 'number' ? info.pending_update_count : 0,
+        lastError: typeof info.last_error_message === 'string' ? info.last_error_message : null,
+        lastErrorAt: typeof info.last_error_date === 'number' ? info.last_error_date : null,
+      };
+    } catch (error) {
+      liveError = error instanceof TelegramError ? error.description : '无法连接 Telegram 检查状态';
+    }
+  }
+  const { issues } = await getSettingsWithHealth(c.env);
   return c.json({
-    connected: !!origin,
+    connected: !!origin && !!live?.webhookMatches,
+    configured: !!origin,
+    live,
+    liveError,
+    configIssues: issues,
     origin,
-    bot: bot ? JSON.parse(bot) : null,
+    bot: botProfile,
     ownerId: c.env.OWNER_ID,
     version: '0.1.0',
   });

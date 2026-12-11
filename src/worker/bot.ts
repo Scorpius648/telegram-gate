@@ -9,7 +9,7 @@ import {
   getUser,
   logEvent,
   recordAiStrike,
-  saveSettings,
+  setPaused,
   takeRate,
   touchUser,
 } from './store';
@@ -76,14 +76,23 @@ export function filterContent(ctx: BotContext, user: Person, message: Message): 
     return 'keyword';
   return null;
 }
+interface BlockedOpts {
+  detail?: string;
+  /** The blocked update was an edit of an earlier message. */
+  edited?: boolean;
+  /** That earlier message was actually delivered (a link row exists), so
+   * the recipient still sees the pre-edit original. */
+  editedDelivered?: boolean;
+}
 async function blocked(
   ctx: BotContext,
   user: Person,
   message: Message,
   reason: string,
   updateId: number,
-  detail = '',
+  opts: BlockedOpts = {},
 ) {
+  const detail = opts.detail || '';
   // Floods of banned/rate-limited messages must not write an event per message.
   const logIt =
     (reason !== 'banned' && reason !== 'rate_limit') ||
@@ -109,13 +118,24 @@ async function blocked(
       rate_limit: '消息发送太快了，请稍后再试。',
       links: '当前不接受包含链接的留言。',
       keyword: '这条留言未通过过滤，请调整内容后重试。',
-      ai_ad: '系统已判定此信息为广告，已拒绝传达。',
+      ai_ad: '系统已判定此信息为广告，已拒绝传达，你已被拉黑。',
       ai_unavailable: '消息未送达。',
       cooldown: '验证尝试过多，请稍后重新验证。',
     };
-    await sendText(ctx.env, user.id, notices[reason] || '这条留言暂时无法送达。').catch(
-      () => undefined,
-    );
+    let notice = notices[reason] || '这条留言暂时无法送达。';
+    if (opts.edited) {
+      // An edit that is blocked must not read as if nothing was ever sent:
+      // when the original was delivered, the recipient still sees that
+      // original and only the modification was held back.
+      const tail = opts.editedDelivered
+        ? '这次修改未同步给对方，对方看到的仍是修改前已传达的原文。'
+        : '这次修改未同步，对方没有收到修改后的内容。';
+      notice =
+        reason === 'ai_ad'
+          ? `系统已判定这次修改后的内容为广告，${tail}你已被拉黑。`
+          : `${notice}${tail}`;
+    }
+    await sendText(ctx.env, user.id, notice).catch(() => undefined);
   }
 }
 async function react(ctx: BotContext, chat: string, link: Link, emoji: string): Promise<void> {
@@ -210,8 +230,10 @@ async function ownerCommand(ctx: BotContext, message: Message): Promise<boolean>
     return true;
   }
   if (command === '/pause' || command === '/resume') {
+    // Atomic single-field update: writing back the whole settings snapshot
+    // would overwrite a concurrent admin-panel save with stale values.
     ctx.settings.paused = command === '/pause';
-    await saveSettings(env, ctx.settings);
+    await setPaused(env, ctx.settings.paused);
     await logEvent(env, {
       status: 'action',
       reason: 'settings',
@@ -466,13 +488,15 @@ async function edit(ctx: BotContext, message: Message, userId: string): Promise<
 // Shared disposal for an AI ad verdict, identical for text and image: the
 // strike is still recorded for history, but the ban is immediate — a single
 // AI ad verdict blacklists the user (the owner's policy). The message is never
-// relayed; the visitor only sees "系统已判定此信息为广告，已拒绝传达。".
+// relayed; the visitor is told it was judged an ad and they are banned
+// (edited messages get edit-specific wording, see blocked()).
 async function banForAiAd(
   ctx: BotContext,
   user: Person,
   message: Message,
   updateId: number,
   reason: string,
+  opts: BlockedOpts = {},
 ): Promise<void> {
   const { env } = ctx;
   const bannedId = user.id;
@@ -480,11 +504,17 @@ async function banForAiAd(
   // already blocked the bot, making the notice fail with 403).
   await changeUser(env, bannedId, 'ban', 'AI 审查判定广告直接拉黑');
   await recordAiStrike(env, user.id).catch(() => undefined);
-  await blocked(ctx, user, message, 'ai_ad', updateId, reason).catch(() => undefined);
+  await blocked(ctx, user, message, 'ai_ad', updateId, { ...opts, detail: reason }).catch(
+    () => undefined,
+  );
   await sendText(
     env,
     env.OWNER_ID,
-    `用户 ${user.name}（ID ${bannedId}）发送的内容被 AI 审查判定为广告，已直接拉黑。误判时可用 /unban 解除。`,
+    opts.edited
+      ? `用户 ${user.name}（ID ${bannedId}）修改后的内容被 AI 审查判定为广告，修改未同步${
+          opts.editedDelivered ? '（原文此前已传达，对方看到的仍是原文）' : ''
+        }，已直接拉黑。误判时可用 /unban 解除。`
+      : `用户 ${user.name}（ID ${bannedId}）发送的内容被 AI 审查判定为广告，已直接拉黑。误判时可用 /unban 解除。`,
   ).catch((error) =>
     console.error(
       `ai auto-ban notify failed for user ${bannedId}: ${
@@ -510,6 +540,10 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
   const owner = String(message.from.id) === env.OWNER_ID,
     edited = !!update.edited_message;
   let user: Person | null;
+  // For a visitor edit: was the original actually delivered? Blocked-edit
+  // notices must distinguish "original already with the recipient, only
+  // the modification held" from "nothing was ever delivered".
+  let editedDelivered = false;
   if (owner) {
     if (!edited) {
       try {
@@ -547,19 +581,26 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
     }
   } else {
     user = await touchUser(env, message.from);
+    if (edited)
+      editedDelivered = !!(await env.DB.prepare(
+        'SELECT id FROM message_links WHERE source_chat=? AND source_message=? AND user_id=?',
+      )
+        .bind(user.id, message.message_id, user.id)
+        .first());
+    const blockOpts: BlockedOpts = { edited, editedDelivered };
     if (isBanned(user)) {
-      await blocked(ctx, user, message, 'banned', update.update_id);
+      await blocked(ctx, user, message, 'banned', update.update_id, blockOpts);
       return;
     }
     // Rate-limit before commands and challenge issuance to avoid command spam.
     if (!(await takeRate(env, `incoming:${user.id}`, ctx.settings.messagesPerMinute, 60))) {
-      await blocked(ctx, user, message, 'rate_limit', update.update_id);
+      await blocked(ctx, user, message, 'rate_limit', update.update_id, blockOpts);
       return;
     }
     const command = (message.text || '').split(/\s/)[0].split('@')[0].toLowerCase();
     if (!edited && command === '/help') {
       if (ctx.settings.paused) {
-        await blocked(ctx, user, message, 'paused', update.update_id);
+        await blocked(ctx, user, message, 'paused', update.update_id, blockOpts);
         return;
       }
       await sendText(env, user.id, visitorHelpText(ctx.settings));
@@ -567,7 +608,7 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
     }
     if (!edited && ['/start', '/verify'].includes(command)) {
       if (ctx.settings.paused) {
-        await blocked(ctx, user, message, 'paused', update.update_id);
+        await blocked(ctx, user, message, 'paused', update.update_id, blockOpts);
         return;
       }
       if (user.trusted || user.verified_until > now())
@@ -580,15 +621,37 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
       return;
     }
     if (!edited && command.startsWith('/') && command !== '/react') {
+      // Unknown commands get the same pause treatment as /help etc.:
+      // while paused, no visitor command is answered.
+      if (ctx.settings.paused) {
+        await blocked(ctx, user, message, 'paused', update.update_id, blockOpts);
+        return;
+      }
       await sendText(env, user.id, visitorHelpText(ctx.settings));
       return;
     }
     const reason = filterContent(ctx, user, message);
-    if (reason) {
-      await blocked(ctx, user, message, reason, update.update_id);
+    // Link/keyword hits are content rules, not identity gates. Blocking
+    // them here and returning would let an ad that trips a keyword dodge
+    // the AI review (and its immediate ban) forever, one blocked message
+    // at a time. So a links/keyword hit is held as `pendingBlock` and the
+    // message still goes through AI review below: AI ad verdict bans as
+    // usual; anything else (clean verdict, AI off/unavailable) still
+    // blocks this single message with the original reason, never relays
+    // it, and never bans on the rule hit alone — a legit visitor sharing
+    // a link must not accumulate towards a ban.
+    const pendingBlock = reason === 'links' || reason === 'keyword' ? reason : null;
+    if (reason && !pendingBlock) {
+      await blocked(ctx, user, message, reason, update.update_id, blockOpts);
       return;
     }
     if (!edited && command === '/react') {
+      // A reaction relays no visitor content to the owner, so a rule hit
+      // on the command text itself is simply blocked, no AI call needed.
+      if (pendingBlock) {
+        await blocked(ctx, user, message, pendingBlock, update.update_id, blockOpts);
+        return;
+      }
       await reactionCommand(ctx, message, (message.text || '').trim().split(/\s+/).slice(1));
       return;
     }
@@ -604,16 +667,34 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
       const models = reviewModelsFromSettings(ctx.settings);
       const textOutcome = await reviewMessageDetailed(env, message, models);
       if (textOutcome.verdict?.ad) {
-        await banForAiAd(ctx, user, message, update.update_id, textOutcome.verdict.reason);
+        await banForAiAd(
+          ctx,
+          user,
+          message,
+          update.update_id,
+          textOutcome.verdict.reason,
+          blockOpts,
+        );
         return;
       }
       const imageOutcome = await reviewImage(env, message, models);
       if (imageOutcome.verdict?.ad) {
-        await banForAiAd(ctx, user, message, update.update_id, imageOutcome.verdict.reason);
+        await banForAiAd(
+          ctx,
+          user,
+          message,
+          update.update_id,
+          imageOutcome.verdict.reason,
+          blockOpts,
+        );
         return;
       }
-      if (!AI_REVIEW_FAIL_OPEN && (textOutcome.unavailable || imageOutcome.unavailable)) {
-        await blocked(ctx, user, message, 'ai_unavailable', update.update_id);
+      if (
+        !pendingBlock &&
+        !AI_REVIEW_FAIL_OPEN &&
+        (textOutcome.unavailable || imageOutcome.unavailable)
+      ) {
+        await blocked(ctx, user, message, 'ai_unavailable', update.update_id, blockOpts);
         const heldUserId = user.id,
           heldUserName = user.name;
         await sendText(
@@ -630,6 +711,10 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
         return;
       }
     }
+    if (pendingBlock) {
+      await blocked(ctx, user, message, pendingBlock, update.update_id, blockOpts);
+      return;
+    }
   }
   try {
     if (edited) {
@@ -638,7 +723,9 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
           await sendText(
             env,
             user.id,
-            '这次修改未能同步，对方没有收到修改后的内容，请重新发送。',
+            editedDelivered
+              ? '这次修改未能同步，对方看到的仍是修改前已传达的原文，请重新发送修改后的内容。'
+              : '这次修改未能同步，对方没有收到修改后的内容，请重新发送。',
           ).catch(() => undefined);
         return;
       }
@@ -669,7 +756,9 @@ export async function handleUpdate(env: Env, update: Update, origin: string): Pr
         env,
         String(message.chat.id),
         edited
-          ? '这次修改未能同步，对方看到的仍是之前的版本。原生转发或部分消息不能编辑，请重新发送修改后的内容。'
+          ? editedDelivered
+            ? '这次修改未能同步，对方看到的仍是修改前已传达的原文。原生转发或部分消息不能编辑，请重新发送修改后的内容。'
+            : '这次修改未能同步，对方没有收到修改后的内容。原生转发或部分消息不能编辑，请重新发送修改后的内容。'
           : owner
             ? `未能送达：${error.description}`
             : '这条消息未能送达，请稍后重试或改用普通文本。',
