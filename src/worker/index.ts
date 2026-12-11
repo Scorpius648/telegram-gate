@@ -328,7 +328,7 @@ app.get('/api/admin/settings', async (c) => {
     const counts = await c.env.DB.prepare(
       `SELECT COUNT(*) AS total,
         SUM(CASE WHEN state='used' THEN 1 ELSE 0 END) AS used,
-        SUM(CASE WHEN state='ready' AND substr(gif,5,4)='ftyp' THEN 1 ELSE 0 END) AS mp4
+        SUM(CASE WHEN state='ready' AND hex(substr(gif,5,4))='66747970' THEN 1 ELSE 0 END) AS mp4
        FROM captcha_pool`,
     ).first<{ total: number; used: number | null; mp4: number | null }>();
     const mp4Ready = counts?.mp4 ?? 0;
@@ -617,7 +617,7 @@ app.onError((error, c) => {
   if (error instanceof TelegramError)
     return c.json({ error: error.description }, error.code === 429 ? 429 : 502);
   // Never log request bodies, Bot Tokens, passwords, or database error strings.
-  console.error('TelegramDoor request failed', { path: c.req.path, type: error.name });
+  console.error('telegram-gate request failed', { path: c.req.path, type: error.name });
   return c.json({ error: '服务暂时不可用，请检查配置、数据库迁移和网络。' }, 500);
 });
 

@@ -1,9 +1,15 @@
 import type { Person } from '../shared/types';
 import type { BotContext, Challenge } from './types';
-import { generateCaptchaNow, refillCaptchaPool, takeCaptcha } from './captchapool';
+import {
+  consumeCaptcha,
+  refillCaptchaPool,
+  releaseCaptcha,
+  seedBundledCaptchaPool,
+  takeCaptcha,
+} from './captchapool';
 import { isBanned, now, randomToken } from './security';
 import { getUser, getValue, logEvent, takeRate } from './store';
-import { sendAnimation, sendPhoto, sendText, telegram, TelegramError } from './telegram';
+import { sendAnimation, sendText, telegram, TelegramError } from './telegram';
 
 export const verificationSuccessText =
   '✅ 验证通过\n\n现在可以发送留言了。验证前的消息未转发，请重新发送。';
@@ -45,17 +51,29 @@ export async function issueChallenge(
       await sendText(env, user.id, '验证请求太频繁，请稍后再发送 /verify。').catch(() => undefined);
     return false;
   }
+  // Replacing an unresolved challenge returns its image to the pool; the
+  // per-user 3h seen record still prevents redrawing it for this user.
+  if (existing?.pool_id) await releaseCaptcha(env, existing.pool_id);
   const id = randomToken(16);
   let answer = '',
+    poolId: string | null = null,
     prompt = '',
     reply_markup: unknown,
-    imageBytes: Uint8Array | null = null,
-    imageFormat: 'mp4' | 'png' = 'png';
+    imageBytes: Uint8Array | null = null;
   if (settings.verification === 'gif') {
-    // Take the oldest pre-generated image from the pool (FIFO); only generate
-    // on the spot when the pool is empty. Either way the code is recorded in
-    // the pool table and never repeats.
-    const item = (await takeCaptcha(env)) ?? (await generateCaptchaNow(env));
+    // Draw a random pre-generated dynamic image (excluding ones this user
+    // saw in the last 3 hours). No static fallback: if nothing unseen is
+    // ready, ask the visitor to retry later instead of serving a static
+    // image or a repeat.
+    await seedBundledCaptchaPool(env);
+    const item = await takeCaptcha(env, user.id);
+    if (!item) {
+      await sendText(env, user.id, '验证图暂时不足，请稍后再发送 /verify 重试。').catch(
+        () => undefined,
+      );
+      return false;
+    }
+    poolId = item.id;
     const buttons = item.options.map((value) => {
       const token = randomToken(4);
       if (value === item.code) answer = token;
@@ -81,7 +99,6 @@ export async function issueChallenge(
     }
     prompt = `${welcome}${suffix}`;
     imageBytes = item.image;
-    imageFormat = item.format;
   } else if (settings.verification === 'turnstile') {
     const origin = (await getValue(env, 'publicOrigin')) || ctx.origin;
     prompt = `${settings.welcome}\n\n点击下方按钮完成验证。链接 5 分钟内有效，验证后请重新发送留言。`;
@@ -122,12 +139,13 @@ export async function issueChallenge(
     // Replacing a challenge also removes its old Telegram prompt association.
     env.DB.prepare('DELETE FROM challenges WHERE user_id=?').bind(user.id),
     env.DB.prepare(
-      'INSERT INTO challenges(id,user_id,kind,answer,expires_at,created_at) VALUES(?,?,?,?,?,?)',
+      'INSERT INTO challenges(id,user_id,kind,answer,pool_id,expires_at,created_at) VALUES(?,?,?,?,?,?,?)',
     ).bind(
       id,
       user.id,
       settings.verification,
       answer,
+      poolId,
       // GIF challenges live 60 seconds; other modes keep 5 minutes.
       at + (settings.verification === 'gif' ? 60 : 300),
       at,
@@ -135,32 +153,33 @@ export async function issueChallenge(
   ]);
   let sent: { message_id: number };
   try {
-    // MP4 pool rows go out as looping animations; PNG rows (Worker refills
-    // and the empty-pool fallback) go out as photos. Both render inline.
+    // Dynamic MP4 pool rows go out as looping animations.
     sent = imageBytes
-      ? imageFormat === 'mp4'
-        ? await sendAnimation(env, user.id, imageBytes, prompt, reply_markup)
-        : await sendPhoto(env, user.id, imageBytes, prompt, reply_markup)
+      ? await sendAnimation(env, user.id, imageBytes, prompt, reply_markup)
       : await sendText(env, user.id, prompt, { reply_markup });
   } catch (error) {
     // A damaged pool image must not leave the visitor without a challenge:
-    // generate a fresh static PNG and retry once with a new answer.
+    // redraw another dynamic image and retry once with a new answer. No
+    // static fallback — if nothing else is ready, the challenge is dropped
+    // and the visitor retries with /verify.
     if (!imageBytes) {
       await env.DB.prepare('DELETE FROM challenges WHERE id=?').bind(id).run();
       throw error;
     }
     try {
-      const item = await generateCaptchaNow(env);
+      await releaseCaptcha(env, poolId);
+      const item = await takeCaptcha(env, user.id);
+      if (!item) throw error;
       let fallbackAnswer = '';
       const buttons = item.options.map((value) => {
         const token = randomToken(4);
         if (value === item.code) fallbackAnswer = token;
         return { text: value, callback_data: `g:${id}:${token}` };
       });
-      await env.DB.prepare('UPDATE challenges SET answer=? WHERE id=?')
-        .bind(fallbackAnswer, id)
+      await env.DB.prepare('UPDATE challenges SET answer=?,pool_id=? WHERE id=?')
+        .bind(fallbackAnswer, item.id, id)
         .run();
-      sent = await sendPhoto(env, user.id, item.image, prompt, {
+      sent = await sendAnimation(env, user.id, item.image, prompt, {
         inline_keyboard: Array.from({ length: Math.ceil(buttons.length / 2) }, (_, i) =>
           buttons.slice(i * 2, i * 2 + 2),
         ),
@@ -180,8 +199,8 @@ export async function issueChallenge(
       .run();
   }
   if (settings.verification === 'gif') {
-    // Top the pool back up after consuming one image (bounded, best-effort;
-    // the daily cron and settings save also refill).
+    // Continue importing the bundled MP4 seed if it is not done yet
+    // (bounded, best-effort; the daily cron and settings save also do).
     try {
       await refillCaptchaPool(env, 2);
     } catch {
@@ -200,11 +219,13 @@ export async function completeChallenge(
 ): Promise<boolean> {
   const at = now();
   const result = await ctx.env.DB.prepare(
-    `DELETE FROM challenges WHERE id=? AND user_id=? AND kind=? AND answer=? AND expires_at>? RETURNING user_id`,
+    `DELETE FROM challenges WHERE id=? AND user_id=? AND kind=? AND answer=? AND expires_at>? RETURNING user_id,pool_id`,
   )
     .bind(id, userId, kind, answer, at)
-    .first<{ user_id: string }>();
+    .first<{ user_id: string; pool_id: string | null }>();
   if (!result) return false;
+  // Passed: consume the image so its known answer is never served again.
+  await consumeCaptcha(ctx.env, result.pool_id);
   const updated = await ctx.env.DB.prepare(
     `UPDATE users SET verified_until=?,verify_failures=0,cooldown_until=0
     WHERE id=? AND banned_until!=-1 AND banned_until<=? AND cooldown_until<=? RETURNING id`,
@@ -218,11 +239,13 @@ export async function completeChallenge(
 
 export async function failChallenge(ctx: BotContext, id: string, userId: string): Promise<void> {
   const claim = await ctx.env.DB.prepare(
-    'DELETE FROM challenges WHERE id=? AND user_id=? RETURNING id',
+    'DELETE FROM challenges WHERE id=? AND user_id=? RETURNING id,pool_id',
   )
     .bind(id, userId)
-    .first();
+    .first<{ id: string; pool_id: string | null }>();
   if (!claim) return;
+  // Not passed: image returns to the pool for other visitors.
+  await releaseCaptcha(ctx.env, claim.pool_id);
   await ctx.env.DB.prepare(
     `UPDATE users SET verify_failures=verify_failures+1,
     cooldown_until=CASE WHEN verify_failures+1>=3 THEN ? ELSE cooldown_until END WHERE id=?`,
