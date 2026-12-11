@@ -142,7 +142,12 @@ function Login({ onLogin }: { onLogin: () => void }) {
             忘记密码时，在 Cloudflare 中修改后重新部署。
           </p>
         </form>
-        <span className="login-copyright">telegram-gate · 让对话安心发生</span>
+        <span className="login-copyright">
+          telegram-gate · 让对话安心发生 ·{' '}
+          <a href="https://github.com/Scorpius648/telegram-gate" target="_blank" rel="noreferrer">
+            Scorpius648/telegram-gate
+          </a>
+        </span>
       </section>
     </main>
   );
@@ -195,13 +200,15 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
     loading: statusLoading,
   } = useResource<BotStatus>('/admin/status', revision);
   const statusReady = !statusLoading && !statusError && status !== null;
+  // This label reflects the connection record saved in the database,
+  // not a live probe of Telegram. A real check lives in Settings.
   const connectionLabel = statusLoading
-    ? '正在读取连接配置…'
+    ? '正在读取连接记录…'
     : statusError || !status
-      ? '连接状态暂时无法读取'
+      ? '连接记录暂时无法读取'
       : status.connected
-        ? 'Webhook 已配置'
-        : '尚未配置连接';
+        ? '有连接记录（未实测）'
+        : '无连接记录';
   const refresh = useCallback(() => setRevision((v) => v + 1), []);
   const closeEvent = useCallback(() => setEvent(null), []),
     closeUser = useCallback(() => setUser(null), []);
@@ -231,26 +238,16 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
   const props = { range, revision, onEvent: setEvent, refresh, notify: setToast };
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <header className="topnav">
         <a href="#/overview" className="brand">
           <span className="brand-icon">
-            <DoorOpen size={24} />
+            <DoorOpen size={22} />
           </span>
           <span>
             telegram-gate<small>你的私信，有人守门</small>
           </span>
         </a>
-        <div className="workspace">
-          <span className="workspace-dot">
-            <MessageSquare size={18} />
-          </span>
-          <div>
-            <strong>{status?.bot ? `@${status.bot.username}` : '我的 Telegram 入口'}</strong>
-            <small>{connectionLabel}</small>
-          </div>
-        </div>
-        <span className="nav-label">工作空间</span>
-        <nav aria-label="主导航">
+        <nav className="topnav-links" aria-label="主导航">
           {navigation.map((item) => (
             <button
               key={item.id}
@@ -258,127 +255,105 @@ function Dashboard({ onLogout }: { onLogout: () => void }) {
               onClick={() => go(item.id)}
               aria-current={page === item.id ? 'page' : undefined}
             >
-              <item.icon size={19} />
+              <item.icon size={17} />
               {item.label}
-              {page === item.id && <span className="nav-dot" />}
             </button>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="privacy-note">
-            <ShieldCheck size={20} />
-            <strong>你的空间，你的规则</strong>
-            <p>
-              消息与防护记录
-              <br />
-              保存在自己的 Cloudflare 账户。
-            </p>
-          </div>
+        <div className="topnav-right">
+          <span className="bot-chip">
+            <span className={`connection ${statusReady && status?.connected ? 'connected' : ''}`}>
+              <i />
+              {status?.bot ? `@${status.bot.username}` : '我的 Telegram 入口'}
+            </span>
+            <small>{connectionLabel}</small>
+          </span>
           <a
-            className="external-link"
+            className="topnav-link"
             href="https://github.com/Scorpius648/telegram-gate"
             target="_blank"
             rel="noreferrer"
           >
-            <Github size={17} /> 开源项目 <ArrowRight size={14} />
+            <Github size={16} /> 开源项目
           </a>
-          <button className="external-link" onClick={logout}>
-            <LogOut size={17} /> 退出登录
+          <button className="topnav-link" onClick={logout}>
+            <LogOut size={16} /> 退出
           </button>
-          <small className="version">telegram-gate v{status?.version || '0.1.0'}</small>
         </div>
-      </aside>
-      <div className="main-shell">
-        <header className="topbar">
-          <span className="breadcrumb">
-            工作空间 <span>/</span> <strong>{navigation.find((n) => n.id === page)?.label}</strong>
-          </span>
-          <div className="topbar-right">
-            <span className={`connection ${statusReady && status?.connected ? 'connected' : ''}`}>
-              <i />
-              {connectionLabel}
+      </header>
+      <main className="content">
+        <div className="page-head">
+          <div>
+            <span className="eyebrow">
+              {page === 'overview'
+                ? 'AT A GLANCE'
+                : page === 'settings'
+                  ? 'MAKE IT YOURS'
+                  : 'YOUR WORKSPACE'}
             </span>
-            <span className="owner-avatar">你</span>
-            <button className="icon-button mobile-logout" aria-label="退出登录" onClick={logout}>
-              <LogOut size={16} />
+            <h1>
+              {page === 'overview'
+                ? '把噪音留在门外。'
+                : navigation.find((n) => n.id === page)?.label}
+            </h1>
+            <p>{descriptions[page]}</p>
+          </div>
+          <div className="page-actions">
+            {!['users', 'settings'].includes(page) && (
+              <select aria-label="时间范围" value={range} onChange={(e) => setRange(e.target.value)}>
+                <option value="today">今天</option>
+                <option value="7d">最近 7 天</option>
+                <option value="30d">最近 30 天</option>
+                <option value="all">全部历史</option>
+              </select>
+            )}
+            <button className="button secondary refresh-button" onClick={refresh}>
+              <RefreshCw size={15} /> 刷新
             </button>
           </div>
-        </header>
-        <main className="content">
-          <div className="page-head">
+        </div>
+        {statusError && <ErrorBox error={statusError} retry={refresh} />}
+        {statusReady && status && !status.connected && page !== 'settings' && (
+          <div className="setup-banner">
+            <div className="banner-icon">
+              <DoorOpen size={22} />
+            </div>
             <div>
-              <span className="eyebrow">
-                {page === 'overview'
-                  ? 'AT A GLANCE'
-                  : page === 'settings'
-                    ? 'MAKE IT YOURS'
-                    : 'YOUR WORKSPACE'}
-              </span>
-              <h1>
-                {page === 'overview'
-                  ? '把噪音留在门外。'
-                  : navigation.find((n) => n.id === page)?.label}
-              </h1>
-              <p>{descriptions[page]}</p>
+              <strong>当前数据库中没有连接记录</strong>
+              <p>
+                首次部署请连接机器人。如果之前已连接，请先在防护设置中检查连接，并核对 D1 绑定。
+              </p>
             </div>
-            <div className="page-actions">
-              {!['users', 'settings'].includes(page) && (
-                <select
-                  aria-label="时间范围"
-                  value={range}
-                  onChange={(e) => setRange(e.target.value)}
-                >
-                  <option value="today">今天</option>
-                  <option value="7d">最近 7 天</option>
-                  <option value="30d">最近 30 天</option>
-                  <option value="all">全部历史</option>
-                </select>
-              )}
-              <button className="button secondary refresh-button" onClick={refresh}>
-                <RefreshCw size={15} /> 刷新
-              </button>
-            </div>
+            <button className="button primary" onClick={() => go('settings')}>
+              查看连接设置 <ArrowRight size={15} />
+            </button>
           </div>
-          {statusError && <ErrorBox error={statusError} retry={refresh} />}
-          {statusReady && status && !status.connected && page !== 'settings' && (
-            <div className="setup-banner">
-              <div className="banner-icon">
-                <DoorOpen size={22} />
-              </div>
-              <div>
-                <strong>当前数据库中没有连接记录</strong>
-                <p>
-                  首次部署请连接机器人。如果之前已连接，请先在防护设置中检查连接，并核对 D1 绑定。
-                </p>
-              </div>
-              <button className="button primary" onClick={() => go('settings')}>
-                查看连接设置 <ArrowRight size={15} />
-              </button>
-            </div>
-          )}
-          {page === 'overview' && <Overview {...props} onViewAll={() => go('blocked')} />}
-          {(page === 'blocked' || page === 'messages') && (
-            <Events {...props} blockedOnly={page === 'blocked'} />
-          )}
-          {page === 'users' && <UserList revision={revision} onUser={setUser} />}
-          {page === 'settings' && (
-            <SettingsPage
-              status={status}
-              statusLoading={statusLoading}
-              statusError={statusError}
-              revision={revision}
-              refresh={refresh}
-              notify={setToast}
-            />
-          )}
-          <footer className="content-foot">
-            <span>
-              <ShieldCheck size={13} /> 为真实的对话，留一扇门。
-            </span>
-            <span>时间按本机时区显示</span>
-          </footer>
-        </main>
-      </div>
+        )}
+        {page === 'overview' && <Overview {...props} onViewAll={() => go('blocked')} />}
+        {(page === 'blocked' || page === 'messages') && (
+          <Events {...props} blockedOnly={page === 'blocked'} />
+        )}
+        {page === 'users' && <UserList revision={revision} onUser={setUser} />}
+        {page === 'settings' && (
+          <SettingsPage
+            status={status}
+            statusLoading={statusLoading}
+            statusError={statusError}
+            revision={revision}
+            refresh={refresh}
+            notify={setToast}
+          />
+        )}
+        <footer className="content-foot">
+          <span>
+            <ShieldCheck size={13} /> 为真实的对话，留一扇门。
+          </span>
+          <span>
+            telegram-gate v{status?.version || '0.1.0'} · 时间按本机时区显示 ·
+            连接状态为数据库记录，未实时检测
+          </span>
+        </footer>
+      </main>
       {toast && (
         <div className="toast" role="status">
           <Check size={17} />

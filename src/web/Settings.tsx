@@ -172,14 +172,14 @@ export default function SettingsPage({
       <div className="settings-main">
         {error && <ErrorBox error={error} />}
         {resource.error && config && <ErrorBox error={resource.error} retry={resource.reload} />}
-        <section className="panel settings-panel">
+        <section className="panel settings-panel" id="settings-connection">
           <div className="section-title">
             <span className="section-icon">
               <Bot size={21} />
             </span>
             <div>
               <h2>Telegram 连接</h2>
-              <p>首次配置一次，后续更新部署继续使用。</p>
+              <p>首次配置一次，后续更新部署继续使用。这里显示的是数据库里保存的连接记录，不是实时检测；点「检查连接」才会向 Telegram 实测接收地址。</p>
             </div>
             <span className={`soft-tag ${configured ? 'green-tag' : ''}`}>
               {statusLoading
@@ -187,7 +187,7 @@ export default function SettingsPage({
                 : !statusReady
                   ? '状态未知'
                   : configured
-                    ? '已配置'
+                    ? '有连接记录（未实测）'
                     : '无连接记录'}
             </span>
           </div>
@@ -237,7 +237,7 @@ export default function SettingsPage({
               : !statusReady
                 ? '暂时无法读取连接配置，不代表机器人已经断开。请刷新页面或检查连接。'
                 : configured
-                  ? '连接配置已保存。退出后台、重新登录和更新部署都不需要再次连接。收发异常时先检查连接。'
+                  ? '数据库中有连接记录（未向 Telegram 实测）。退出后台、重新登录和更新部署都不需要再次连接；收发异常时先点「检查连接」实测。'
                   : '首次部署：先向机器人发送 /start，再点击连接。若之前已经连接过，请先检查连接，并确认 DB 仍绑定原数据库。'}
           </p>
           {configured && (
@@ -328,7 +328,7 @@ export default function SettingsPage({
             }
           }}
         >
-          <section className="panel settings-panel">
+          <section className="panel settings-panel" id="settings-verify">
             <div className="section-title">
               <span className="section-icon">
                 <Fingerprint size={21} />
@@ -401,7 +401,13 @@ export default function SettingsPage({
                   秒内有效，选错一次立即换新图，连续选错 3 次冷却 15 分钟。同一用户 3
                   小时内不会抽到同一张；答对的图作废不再使用。
                   {config.pool
-                    ? `动态图池：可用 ${config.pool.mp4Ready ?? config.pool.ready} 张，已用 ${config.pool.used ?? 0} 张。图池用完后访客需稍后重试，不会用静态图顶替。`
+                    ? `动态图池：可用 ${config.pool.mp4Ready ?? config.pool.ready} 张，已用 ${config.pool.used ?? 0} 张。答对的图作废、图池只减不增，须定期补充新图池。${
+                        (config.pool.mp4Ready ?? config.pool.ready) === 0
+                          ? '图池已耗尽：访客现在无法完成验证，请尽快补池（导入新的一批预生成图）；耗尽期间不会用静态图顶替。'
+                          : (config.pool.mp4Ready ?? config.pool.ready) <= 30
+                            ? '图池余量已不多，请尽快补池，避免耗尽后访客无法验证。'
+                            : '图池耗尽后访客将无法完成验证，不会用静态图顶替。'
+                      }`
                     : '验证码池状态读取失败，请刷新页面。'}
                 </span>
               </div>
@@ -491,7 +497,7 @@ export default function SettingsPage({
               </div>
             </div>
           </section>
-          <section className="panel settings-panel">
+          <section className="panel settings-panel" id="settings-protection">
             <div className="section-title">
               <span className="section-icon">
                 <SlidersHorizontal size={21} />
@@ -505,19 +511,19 @@ export default function SettingsPage({
               checked={config.paused}
               onChange={(v) => update('paused', v)}
               label="暂停接收新留言"
-              text="暂时关门休息。已有消息仍可由管理员回复。"
+              text="暂停后，访客的全部命令（/start、/verify、/help、/react 等）和留言都会被挡下，白名单也不例外；管理员的命令和回复不受影响。"
             />
             <Toggle
               checked={config.blockLinks}
               onChange={(v) => update('blockLinks', v)}
               label="拦截带链接的消息"
-              text="检查文本链接、隐藏链接，以及常见域名。白名单用户不受此限制。"
+              text="拦截文本链接、隐藏链接和常见域名，也拦 @提及、邮箱和电话号码。白名单跳过此项（但仍受暂停、封禁和发送频率限制）。"
             />
             <Toggle
               checked={config.aiReview}
               onChange={(v) => update('aiReview', v)}
               label="AI 内容审查"
-              text="用 AI 判断留言是否为广告或引流，判定为广告的不转发并直接拉黑该用户。AI 调用失败时照常转发，不丢消息。白名单用户不受此限制。"
+              text="用 AI 判断留言是否为广告或引流，判定为广告的不转发并直接拉黑该用户。审查时文字和图片说明会送 Cloudflare Workers AI；图片会下载原图、视频/动图/文件会下载缩略图送审，图片本身不存入数据库。AI 调用失败时照常转发，不丢消息。白名单跳过 AI 审查（但仍受暂停、封禁和发送频率限制）。"
             />
             {config.aiReview && (
               <div className="form-grid">
@@ -619,7 +625,7 @@ export default function SettingsPage({
                   value={config.messagesPerMinute}
                   onChange={(e) => update('messagesPerMinute', Number(e.target.value))}
                 />
-                <small>计入命令和编辑消息，默认 10 条。</small>
+                <small>访客的命令、留言和编辑都计入，白名单同样受限；默认每分钟 10 条。</small>
               </label>
               <label className="field">
                 拦截关键词
@@ -633,7 +639,7 @@ export default function SettingsPage({
                   }}
                   placeholder={'每行一个关键词\n例如：加群领红包'}
                 />
-                <small>最多 100 个，每个最多 100 个字符；按文字包含匹配，不区分大小写。</small>
+                <small>最多 100 个，每个最多 100 个字符。匹配前先做归一化（全半角统一、不分大小写），并去掉空格、标点、符号和零宽字符后做紧凑匹配，所以「加 群·领 红包」这类插字写法也会命中；隐藏链接的网址同样参与匹配。白名单跳过关键词过滤。</small>
               </label>
             </div>
             <label className="field">
@@ -647,7 +653,7 @@ export default function SettingsPage({
               <small>未验证的访客会在验证提示中看到这段话。</small>
             </label>
           </section>
-          <section className="panel settings-panel">
+          <section className="panel settings-panel" id="settings-records">
             <div className="section-title">
               <span className="section-icon">
                 <Database size={21} />
@@ -661,7 +667,7 @@ export default function SettingsPage({
               checked={config.storeContent}
               onChange={(v) => update('storeContent', v)}
               label="记录消息文本"
-              text="保存文本与媒体说明，便于检查拦截原因。关闭后新记录只保留类型和状态；已有内容按保留期清理。"
+              text="保存文本与媒体说明，便于检查拦截原因。关闭后新记录不再保存消息文本，但处理详情（detail，如封禁原因、AI 判定摘要、错误说明）仍会保存；已有内容按保留期清理。"
             />
             <label className="field narrow">
               记录保留天数
@@ -674,13 +680,15 @@ export default function SettingsPage({
                 onChange={(e) => update('retentionDays', Number(e.target.value))}
               />
               <small>
-                每天分批清理。超过保留期的消息对应关系也会删除，旧消息将无法继续引用回复或回应。
+                每天清理一次，每次最多删 2000 条过期记录和 2000 条消息对应关系；积压较多时可能要多天才清完，并非到期立即全部删除。对应关系删除后，旧消息将无法继续引用回复或回应。
               </small>
             </label>
             <div className="inline-note">
               <ShieldCheck size={16} />
               <span>
-                媒体文件不下载、不存入数据库。聊天文本和元数据保存在你自己的
+                开启 AI 审查时，图片原图（或视频/动图/文件的缩略图）会被下载并送 Cloudflare
+                Workers AI 审查，文字和图片说明同样送审；图片本身不存入数据库。关闭 AI
+                审查后不再下载媒体。聊天文本（开启记录时）和元数据保存在你自己的
                 D1；验证密钥加密保存，管理密码和 Bot Token 不会返回前端。
               </span>
             </div>
@@ -713,6 +721,25 @@ export default function SettingsPage({
         </form>
       </div>
       <aside className="settings-aside">
+        <nav className="tip-card settings-index" aria-label="设置章节">
+          <span className="eyebrow">SECTIONS</span>
+          {[
+            ['settings-connection', 'Telegram 连接'],
+            ['settings-verify', '人机验证'],
+            ['settings-protection', '消息防护'],
+            ['settings-records', '记录与隐私'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() =>
+                document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
         <div className="tip-card">
           <span className="eyebrow">GETTING STARTED</span>
           <h3>只需三个必填变量</h3>

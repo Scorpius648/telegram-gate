@@ -74,28 +74,28 @@ export function Overview({
       value: value('received'),
       icon: MessageSquare,
       color: 'indigo',
-      note: '访客发送的消息',
+      note: '已记录的访客入站消息（不含编辑；封禁/限频的重复消息只抽样记录）',
     },
     {
       title: '成功送达',
       value: value('delivered'),
       icon: Send,
       color: 'green',
-      note: '已转发到你的 Telegram',
+      note: '访客消息已转发给你（不含你的回复与编辑同步）',
     },
     {
       title: '拦截记录',
       value: value('blocked'),
       icon: ShieldX,
       color: 'orange',
-      note: '消息拦截与验证失败',
+      note: '状态为「拦截」的记录（含暂停、未验证、过滤、AI 判定等）',
     },
     {
       title: '完成验证',
       value: value('verified'),
       icon: ShieldCheck,
       color: 'blue',
-      note: '通过人机验证的次数',
+      note: '验证通过的记录次数（同一人可多次计入）',
     },
   ];
   const chartDays = range === 'today' ? 1 : range === '7d' ? 7 : 30;
@@ -202,7 +202,8 @@ export function Overview({
             <CircleCheck size={14} />{' '}
             {stats.data?.errors
               ? `当前范围有 ${stats.data.errors} 条失败记录，可在消息记录中查看。`
-              : '发送失败与异常会单独记录，方便你随时检查。'}
+              : '发送失败与异常会单独记录，方便你随时检查。'}{' '}
+            统计按记录条数计算；图表最多显示最近 30 天。
           </div>
         </section>
         <section className="panel protection-panel">
@@ -248,8 +249,10 @@ export function Overview({
             </>
           )}
           <div className="protection-foot">
-            <Users size={14} /> {stats.error ? '—' : stats.data?.users || 0} 位访客<span>·</span>
-            <LockKeyhole size={13} /> {stats.error ? '—' : stats.data?.banned || 0} 位已封禁
+            <Users size={14} /> 当前共 {stats.error ? '—' : stats.data?.users || 0} 位访客
+            <span>·</span>
+            <LockKeyhole size={13} /> {stats.error ? '—' : stats.data?.banned || 0}{' '}
+            位封禁中（不受时间范围影响）
           </div>
         </section>
       </div>
@@ -550,7 +553,7 @@ function UserActions({
         </button>
       )}
       <p className="field-hint">
-        封禁后不再转发此用户的消息和回应。解封后需要重新验证；白名单跳过验证和内容过滤，但仍受发送频率限制。
+        封禁后不再转发此用户的消息和回应。解封后需要重新验证。白名单跳过验证、冷却、链接/关键词过滤和 AI 审查，但仍受暂停接收、封禁和发送频率限制。
       </p>
     </section>
   );
@@ -595,10 +598,10 @@ export function EventDetail({
         </dl>
         <h3>消息内容</h3>
         <div className="message-bubble">
-          {event.content || '未保存文本内容，或这是一条媒体消息。'}
+          {event.content || '未保存文本内容（可能关闭了记录消息文本，或这是媒体消息；处理详情仍见下方）。'}
         </div>
         {event.detail && <p className="detail-note">{event.detail}</p>}
-        <p className="field-hint">记录用于查看和排查，不会自动重新投递被拦截的内容。</p>
+        <p className="field-hint">记录用于查看和排查，不会自动重新投递被拦截的内容。即使关闭了「记录消息文本」，处理详情（detail）仍会保存并显示在上方。</p>
       </div>
       {event.user_id && (
         <UserActions
