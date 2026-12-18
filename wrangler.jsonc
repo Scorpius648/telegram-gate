@@ -22,7 +22,11 @@
     },
   ],
   "ai": { "binding": "AI" },
-  "triggers": { "crons": ["17 19 * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "USER_GATE", "class_name": "UserGate" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserGate"] }],
+  "triggers": { "crons": ["17 19 * * *", "* * * * *"] },
   "observability": { "enabled": true },
   // Optional: to use your own domain instead of workers.dev, add a comma
   // after the observability line above and uncomment the routes line,
