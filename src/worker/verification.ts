@@ -11,8 +11,33 @@ import { isBanned, now, randomToken } from './security';
 import { getUser, getValue, logEvent, takeRate } from './store';
 import { sendAnimation, sendText, telegram, TelegramError } from './telegram';
 
-export const verificationSuccessText =
-  '✅ 验证通过\n\n现在可以发送留言了。验证前的消息未转发，请重新发送。';
+/** Short callback toast; the persistent resend reminder is sent as its own
+ * message so the visitor still sees it after the prompt is deleted. */
+export const verificationSuccessText = '✅ 验证通过';
+
+export const verificationSuccessMessage = '✅ 验证通过，现在可以发送留言了，请重新发送。';
+
+/** After a pass deletes its prompt, proactively remind the visitor to resend
+ * (pre-verification messages were not forwarded). Best-effort: a failed send
+ * must never undo the verification. Callers invoke this only on the single
+ * successful completeChallenge, so replays/concurrency cannot duplicate it. */
+export async function sendVerificationSuccess(ctx: BotContext, userId: string): Promise<void> {
+  await sendText(ctx.env, userId, verificationSuccessMessage).catch(() => undefined);
+}
+
+/** Passed verification removes its own prompt at once, keeping the chat
+ * clean like other gate bots. Best-effort: a failed delete (message already
+ * gone, bot blocked) must never undo or block the verification. */
+export async function deleteChallengeMessage(
+  ctx: BotContext,
+  userId: string,
+  messageId: number | null,
+): Promise<void> {
+  if (messageId === null) return;
+  await telegram(ctx.env, 'deleteMessage', { chat_id: userId, message_id: messageId }).catch(
+    () => undefined,
+  );
+}
 
 export async function issueChallenge(
   ctx: BotContext,
@@ -260,7 +285,7 @@ export async function nativeVerify(
   userId: string,
   id: string,
   answer: string,
-): Promise<{ text: string; updateMessage?: boolean }> {
+): Promise<{ text: string; updateMessage?: boolean; deleteMessage?: boolean }> {
   const user = await getUser(ctx.env, userId);
   if (!user || isBanned(user)) return { text: '暂时无法验证。' };
   if (ctx.settings.paused) return { text: '主人暂时停止接收留言，请稍后再来。' };
@@ -294,8 +319,10 @@ export async function nativeVerify(
   }
   return (await completeChallenge(ctx, id, userId, 'native', answer))
     ? {
+        // Caller deletes the prompt immediately, then sends the resend
+        // reminder message; the toast stays short to avoid duplication.
         text: verificationSuccessText,
-        updateMessage: true,
+        deleteMessage: true,
       }
     : { text: '验证已失效，请重试。' };
 }
@@ -325,12 +352,7 @@ export async function gifVerify(
           ? '你已通过验证，可以直接发送留言。'
           : '验证已过期或已使用，请发送 /verify 重新获取。',
     };
-  const deleteOld = async () => {
-    if (messageId !== null)
-      await telegram(ctx.env, 'deleteMessage', { chat_id: userId, message_id: messageId }).catch(
-        () => undefined,
-      );
-  };
+  const deleteOld = () => deleteChallengeMessage(ctx, userId, messageId);
   if (challenge.expires_at <= now()) {
     await deleteOld();
     const sent = await issueChallenge(ctx, user);
@@ -348,18 +370,11 @@ export async function gifVerify(
   }
   if (!(await completeChallenge(ctx, id, userId, 'gif', answer)))
     return { text: '验证已失效，请重试。' };
-  try {
-    await telegram(ctx.env, 'editMessageCaption', {
-      chat_id: userId,
-      message_id: messageId,
-      caption: verificationSuccessText,
-      reply_markup: { inline_keyboard: [] },
-    });
-  } catch {
-    await deleteOld();
-    await sendText(ctx.env, userId, verificationSuccessText).catch(() => undefined);
-  }
-  return { text: '✅ 验证通过' };
+  // Delete the captcha message immediately, then remind the visitor to
+  // resend; the reminder goes out even if the delete failed.
+  await deleteOld();
+  await sendVerificationSuccess(ctx, userId);
+  return { text: verificationSuccessText };
 }
 
 export async function updateChallengeMessage(

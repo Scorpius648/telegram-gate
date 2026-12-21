@@ -37,9 +37,9 @@ export { UserGate };
 import { ownerCommands, telegram, TelegramError } from './telegram';
 import {
   completeChallenge,
+  deleteChallengeMessage,
   failChallenge,
-  updateChallengeMessage,
-  verificationSuccessText,
+  sendVerificationSuccess,
 } from './verification';
 import { POOL_TARGET, refillCaptchaPool } from './captchapool';
 import { DatabaseSetupError, ensureDatabase } from './database';
@@ -768,7 +768,10 @@ app.post('/api/challenge/verify', async (c) => {
     .first<{ message_id: number }>();
   if (!(await completeChallenge(ctx, id, user.id, 'turnstile', '')))
     return c.json({ error: '验证链接已被使用或已失效' }, 409);
-  await updateChallengeMessage(ctx, user.id, prompt?.message_id ?? null, verificationSuccessText);
+  // Remove the Telegram prompt at once, then remind the visitor in Telegram
+  // that they can send their message now (even if the delete failed).
+  await deleteChallengeMessage(ctx, user.id, prompt?.message_id ?? null);
+  await sendVerificationSuccess(ctx, user.id);
   return c.json({ ok: true });
 });
 

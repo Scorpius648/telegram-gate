@@ -19,7 +19,14 @@ import {
   reviewMessageDetailed,
   reviewModelsFromSettings,
 } from './ai';
-import { gifVerify, issueChallenge, nativeVerify, updateChallengeMessage } from './verification';
+import {
+  deleteChallengeMessage,
+  gifVerify,
+  issueChallenge,
+  nativeVerify,
+  sendVerificationSuccess,
+  updateChallengeMessage,
+} from './verification';
 import { sendText, telegram, TelegramError } from './telegram';
 
 function verificationDesc(settings: BotContext['settings']): string {
@@ -344,7 +351,11 @@ async function callback(ctx: BotContext, query: Callback): Promise<void> {
     if (data[0] === 'v') {
       const result = await nativeVerify(ctx, userId, data[1] || '', data[2] || '');
       response = result.text;
-      if (result.updateMessage)
+      if (result.deleteMessage) {
+        await deleteChallengeMessage(ctx, userId, query.message.message_id);
+        await sendVerificationSuccess(ctx, userId);
+      }
+      else if (result.updateMessage)
         await updateChallengeMessage(ctx, userId, query.message.message_id, result.text);
     } else if (data[0] === 'g') {
       const result = await gifVerify(
